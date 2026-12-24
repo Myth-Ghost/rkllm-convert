@@ -34,7 +34,7 @@ jobs:
           pip list 2>/dev/null | grep -iE "^(torch|transformers|rkllm|numpy) "
       - name: Download the model
         run: |
-          hf download $MODEL --local-dir model --exclude "images/*" "*.gguf" || huggingface-cli download $MODEL --local-dir model
+          hf download "$MODEL" --local-dir model --exclude "images/*"
           ls -la model | head -30; df -h . | tail -1
       - name: Convert
         run: |
