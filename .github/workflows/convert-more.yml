@@ -1,0 +1,59 @@
+name: convert-more
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/convert-more.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: convert-more
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {out: spark-x2.6-4b_w8a8, model: XHToken/Spark-X2.6-4B, dtype: w8a8, hybrid: 0}
+          - {out: spark-x2.6-4b_w4a8_h40, model: XHToken/Spark-X2.6-4B, dtype: w4a8, hybrid: 0.4}
+          - {out: qwen3.5-4b_w8a8, model: Qwen/Qwen3.5-4B, dtype: w8a8, hybrid: 0}
+          - {out: qwen3.5-4b_w4a8_h40, model: Qwen/Qwen3.5-4B, dtype: w4a8, hybrid: 0.4}
+          - {out: qwen3-4b-2507_w8a8, model: Qwen/Qwen3-4B-Instruct-2507, dtype: w8a8, hybrid: 0}
+          - {out: qwen3-4b-2507_w4a8_h40, model: Qwen/Qwen3-4B-Instruct-2507, dtype: w4a8, hybrid: 0.4}
+    env:
+      MODEL: ${{ matrix.model }}
+      OUT: ${{ matrix.out }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk, add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost
+          big=$(df --output=target,avail -k / /mnt 2>/dev/null | tail -n +2 | sort -k2 -n | tail -1 | awk '{print $1}')
+          sudo fallocate -l 24G "${big%/}/swap2" && sudo chmod 600 "${big%/}/swap2" && sudo mkswap "${big%/}/swap2" >/dev/null && sudo swapon "${big%/}/swap2"
+          free -g; nproc
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - name: Install the toolkit
+        run: |
+          pip install -q torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
+          w=rkllm_toolkit-2.0.0-cp311-cp311-linux_x86_64.whl
+          curl -fsSL -o $w https://raw.githubusercontent.com/airockchip/rknn-llm/release-v2.0.0/rkllm-toolkit/packages/$w
+          pip install -q $w "huggingface_hub[hf_xet]"
+      - name: Download the model
+        run: hf download "$MODEL" --local-dir model --exclude "images/*" && df -h . | tail -1
+      - name: Convert
+        run: |
+          python calib.py model calib.json
+          python convert.py --path model --dataset calib.json --dtype ${{ matrix.dtype }} --hybrid ${{ matrix.hybrid }} --out $OUT.rkllm
+          ls -la *.rkllm; sha256sum *.rkllm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUT }}
+          path: "*.rkllm"
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
