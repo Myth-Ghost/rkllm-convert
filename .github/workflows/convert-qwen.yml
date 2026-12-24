@@ -1,0 +1,58 @@
+name: convert-qwen
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/convert-qwen.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: convert-qwen
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: qwen3.5-4b, model: Qwen/Qwen3.5-4B}
+          - {name: qwen3-4b-2507, model: Qwen/Qwen3-4B-Instruct-2507}
+    env:
+      MODEL: ${{ matrix.model }}
+      OUT: ${{ matrix.name }}_w4a8_rk3588
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk, add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost
+          big=$(df --output=target,avail -k / /mnt 2>/dev/null | tail -n +2 | sort -k2 -n | tail -1 | awk '{print $1}')
+          sudo fallocate -l 24G "${big%/}/swap2" && sudo chmod 600 "${big%/}/swap2" && sudo mkswap "${big%/}/swap2" >/dev/null && sudo swapon "${big%/}/swap2"
+          df -h / /mnt || true; free -g; nproc
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - name: Install the toolkit
+        run: |
+          pip install -q torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
+          w=rkllm_toolkit-2.0.0-cp311-cp311-linux_x86_64.whl
+          curl -fsSL -o $w https://raw.githubusercontent.com/airockchip/rknn-llm/release-v2.0.0/rkllm-toolkit/packages/$w
+          pip install -q $w "huggingface_hub[hf_xet]"
+          pip list 2>/dev/null | grep -iE "^(torch|transformers|rkllm|numpy) "
+      - name: Download the model
+        run: |
+          hf download "$MODEL" --local-dir model
+          ls -la model | head -30; df -h . | tail -1
+      - name: Convert
+        run: |
+          python calib.py model calib.json
+          python convert.py --path model --dataset calib.json --dtype w4a8 --out $OUT.rkllm
+          ls -la *.rkllm; sha256sum *.rkllm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.OUT }}
+          path: "*.rkllm"
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
